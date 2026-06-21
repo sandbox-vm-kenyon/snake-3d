@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Snake 3D</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #0a0a1a; overflow: hidden; font-family: 'Segoe UI', Arial, sans-serif; }
+    canvas { display: block; }
+
+    #ui {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      display: flex;
+      justify-content: center;
+      align-items: flex-start;
+      padding: 20px;
+      pointer-events: none;
+    }
+
+    #hud {
+      background: rgba(0,0,0,0.6);
+      border: 1px solid rgba(0,255,136,0.3);
+      border-radius: 12px;
+      padding: 16px 32px;
+      text-align: center;
+      color: #fff;
+      pointer-events: all;
+    }
+
+    #score-label {
+      font-size: 13px;
+      letter-spacing: 3px;
+      text-transform: uppercase;
+      color: rgba(255,255,255,0.5);
+      margin-bottom: 4px;
+    }
+
+    #score {
+      font-size: 36px;
+      font-weight: bold;
+      color: #00ff88;
+      text-shadow: 0 0 16px #00ff88;
+    }
+
+    #gameover-panel {
+      display: none;
+      margin-top: 12px;
+    }
+
+    #gameover-text {
+      font-size: 22px;
+      color: #ff4444;
+      text-shadow: 0 0 12px #ff4444;
+      margin-bottom: 12px;
+    }
+
+    #restart {
+      padding: 10px 28px;
+      font-size: 15px;
+      font-weight: bold;
+      background: #00cc66;
+      color: #001a0d;
+      border: none;
+      border-radius: 8px;
+      cursor: pointer;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      transition: background 0.2s;
+    }
+    #restart:hover { background: #00ff88; }
+
+    #controls {
+      position: absolute;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      color: rgba(255,255,255,0.35);
+      font-size: 12px;
+      letter-spacing: 1px;
+      text-align: center;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="ui">
+    <div id="hud">
+      <div id="score-label">Score</div>
+      <div id="score">0</div>
+      <div id="gameover-panel">
+        <div id="gameover-text">Game Over</div>
+        <button id="restart">Restart</button>
+      </div>
+    </div>
+  </div>
+  <div id="controls">WASD — horizontal &nbsp;|&nbsp; &uarr;&darr; — vertical &nbsp;|&nbsp; Camera orbits automatically</div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r134/three.min.js"></script>
+  <script>
+    // ── Constants ──────────────────────────────────────────────────────────
+    const GRID = 12;          // grid cells per axis
+    const CELL = 1;
+    const STEP_MS = 220;      // ms between snake moves
+
+    // ── Globals ────────────────────────────────────────────────────────────
+    let scene, camera, renderer;
+    let snake, dir, nextDir, food;
+    let snakeMeshes = [], foodMesh;
+    let score = 0, alive = true;
+    let lastStep = 0;
+
+    // Materials reused
+    const matHead  = new THREE.MeshPhongMaterial({ color: 0x00ff88, emissive: 0x005533, shininess: 120 });
+    const matBody  = new THREE.MeshPhongMaterial({ color: 0x00bb66, emissive: 0x003322, shininess: 80  });
+    const matFood  = new THREE.MeshPhongMaterial({ color: 0xff4444, emissive: 0x551111, shininess: 150 });
+    const matDead  = new THREE.MeshPhongMaterial({ color: 0xff2222, emissive: 0x440000, shininess: 60  });
+    const segGeo   = new THREE.BoxGeometry(0.88, 0.88, 0.88);
+    const foodGeo  = new THREE.SphereGeometry(0.44, 20, 20);
+
+    // ── Setup ──────────────────────────────────────────────────────────────
+    function setup() {
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x0a0a1a);
+      scene.fog = new THREE.FogExp2(0x0a0a1a, 0.025);
+
+      camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 120);
+
+      renderer = new THREE.WebGLRenderer({ antialias: true });
+      renderer.setPixelRatio(window.devicePixelRatio);
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      document.body.prepend(renderer.domElement);
+
+      // Lights
+      scene.add(new THREE.AmbientLight(0x223355, 3));
+
+      const sun = new THREE.DirectionalLight(0xffffff, 1.2);
+      sun.position.set(15, 25, 15);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(1024, 1024);
+      scene.add(sun);
+
+      const fill = new THREE.PointLight(0x0044ff, 0.6, 40);
+      fill.position.set(-10, 5, -10);
+      scene.add(fill);
+
+      const glow = new THREE.PointLight(0x00ff88, 0.8, 30);
+      glow.position.set(GRID / 2, GRID / 2, GRID / 2);
+      scene.add(glow);
+
+      // Grid boundary wireframe
+      const boxEdges = new THREE.EdgesGeometry(new THREE.BoxGeometry(GRID, GRID, GRID));
+      const lineMat  = new THREE.LineBasicMaterial({ color: 0x0f3460, transparent: true, opacity: 0.7 });
+      const box = new THREE.LineSegments(boxEdges, lineMat);
+      box.position.set(GRID / 2 - 0.5, GRID / 2 - 0.5, GRID / 2 - 0.5);
+      scene.add(box);
+
+      // Subtle floor grid
+      for (let i = 0; i <= GRID; i++) {
+        addLine(i, 0, 0,   i, 0, GRID);
+        addLine(0, 0, i,   GRID, 0, i);
+      }
+
+      window.addEventListener('keydown', onKey);
+      window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+      document.getElementById('restart').addEventListener('click', startGame);
+    }
+
+    function addLine(x1, y1, z1, x2, y2, z2) {
+      const geo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(x1, y1, z1),
+        new THREE.Vector3(x2, y2, z2)
+      ]);
+      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x0a1a30, transparent: true, opacity: 0.4 }));
+      scene.add(line);
+    }
+
+    // ── Game logic ─────────────────────────────────────────────────────────
+    function startGame() {
+      // Clear old meshes
+      snakeMeshes.forEach(m => scene.remove(m));
+      snakeMeshes = [];
+      if (foodMesh) scene.remove(foodMesh);
+
+      const mid = Math.floor(GRID / 2);
+      snake = [
+        { x: mid,     y: mid, z: mid },
+        { x: mid - 1, y: mid, z: mid },
+        { x: mid - 2, y: mid, z: mid }
+      ];
+      dir      = { x: 1, y: 0, z: 0 };
+      nextDir  = { x: 1, y: 0, z: 0 };
+      score    = 0;
+      alive    = true;
+      lastStep = 0;
+
+      document.getElementById('score').textContent = '0';
+      document.getElementById('gameover-panel').style.display = 'none';
+
+      snake.forEach((seg, i) => {
+        const m = new THREE.Mesh(segGeo, i === 0 ? matHead.clone() : matBody.clone());
+        m.position.set(seg.x, seg.y, seg.z);
+        m.castShadow = true;
+        scene.add(m);
+        snakeMeshes.push(m);
+      });
+
+      spawnFood();
+    }
+
+    function spawnFood() {
+      let pos;
+      let attempts = 0;
+      do {
+        pos = {
+          x: Math.floor(Math.random() * GRID),
+          y: Math.floor(Math.random() * GRID),
+          z: Math.floor(Math.random() * GRID)
+        };
+        attempts++;
+      } while (attempts < 200 && snake.some(s => s.x === pos.x && s.y === pos.y && s.z === pos.z));
+
+      foodMesh = new THREE.Mesh(foodGeo, matFood.clone());
+      foodMesh.position.set(pos.x, pos.y, pos.z);
+      foodMesh.castShadow = true;
+      scene.add(foodMesh);
+      food = pos;
+    }
+
+    function step() {
+      dir = { ...nextDir };
+
+      const head = snake[0];
+      const nh = { x: head.x + dir.x, y: head.y + dir.y, z: head.z + dir.z };
+
+      // Wall check
+      if (nh.x < 0 || nh.x >= GRID || nh.y < 0 || nh.y >= GRID || nh.z < 0 || nh.z >= GRID) {
+        die(); return;
+      }
+      // Self check
+      if (snake.some(s => s.x === nh.x && s.y === nh.y && s.z === nh.z)) {
+        die(); return;
+      }
+
+      const ate = nh.x === food.x && nh.y === food.y && nh.z === food.z;
+
+      snake.unshift(nh);
+
+      // New head mesh
+      const hm = new THREE.Mesh(segGeo, matHead.clone());
+      hm.position.set(nh.x, nh.y, nh.z);
+      hm.castShadow = true;
+      scene.add(hm);
+      snakeMeshes.unshift(hm);
+
+      // Recolor old head to body
+      if (snakeMeshes[1]) snakeMeshes[1].material = matBody.clone();
+
+      if (!ate) {
+        scene.remove(snakeMeshes.pop());
+        snake.pop();
+      } else {
+        score++;
+        document.getElementById('score').textContent = score;
+        scene.remove(foodMesh);
+        spawnFood();
+      }
+    }
+
+    function die() {
+      alive = false;
+      snakeMeshes.forEach(m => { m.material = matDead.clone(); });
+      document.getElementById('gameover-panel').style.display = 'block';
+    }
+
+    // ── Input ──────────────────────────────────────────────────────────────
+    function onKey(e) {
+      if (!alive) return;
+      switch (e.key) {
+        case 'w': case 'W':
+          if (dir.z !==  1) nextDir = { x: 0, y: 0, z: -1 }; break;
+        case 's': case 'S':
+          if (dir.z !== -1) nextDir = { x: 0, y: 0, z:  1 }; break;
+        case 'a': case 'A':
+          if (dir.x !==  1) nextDir = { x: -1, y: 0, z: 0 }; break;
+        case 'd': case 'D':
+          if (dir.x !== -1) nextDir = { x:  1, y: 0, z: 0 }; break;
+        case 'ArrowUp':
+          if (dir.y !== -1) nextDir = { x: 0, y:  1, z: 0 };
+          e.preventDefault(); break;
+        case 'ArrowDown':
+          if (dir.y !==  1) nextDir = { x: 0, y: -1, z: 0 };
+          e.preventDefault(); break;
+      }
+    }
+
+    // ── Render loop ────────────────────────────────────────────────────────
+    function animate(ts = 0) {
+      requestAnimationFrame(animate);
+
+      if (alive && ts - lastStep >= STEP_MS) {
+        step();
+        lastStep = ts;
+      }
+
+      // Orbit camera
+      const t = ts * 0.00018;
+      const r = GRID * 1.5;
+      const cx = GRID / 2 - 0.5, cy = GRID / 2 - 0.5, cz = GRID / 2 - 0.5;
+      camera.position.set(
+        cx + r * Math.cos(t),
+        cy + GRID * 1.1,
+        cz + r * Math.sin(t)
+      );
+      camera.lookAt(cx, cy, cz);
+
+      // Spin food
+      if (foodMesh) {
+        foodMesh.rotation.y += 0.04;
+        foodMesh.rotation.x += 0.02;
+        const pulse = 0.9 + 0.1 * Math.sin(ts * 0.005);
+        foodMesh.scale.setScalar(pulse);
+      }
+
+      renderer.render(scene, camera);
+    }
+
+    // ── Boot ───────────────────────────────────────────────────────────────
+    setup();
+    startGame();
+    animate();
+  </script>
+</body>
+</html>
